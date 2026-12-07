@@ -186,6 +186,52 @@ class SigningPlaygroundTest extends TestCase
         $this->get('/sign-custom-file')->assertOk()->assertSee('could not prepare two.pdf');
     }
 
+    public function testDigestDownloadRejectsAResponseMissingASignature(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(new Response(200, [], json_encode([
+            'status' => 'OK', 'filename' => 'one.pdf',
+            'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two']],
+        ])));
+
+        $this->get('/download-signed-file?file_id=digest-file')
+            ->assertRedirect('/show-download-signed-file?file_id=digest-file')
+            ->assertSessionHas('message', fn ($message) => str_contains($message, 'could not add the signature'));
+        // Only the download request was made: no PDF was assembled.
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function testDigestDownloadSupportsSessionsPreparedWithTheSingleSignatureTime(): void
+    {
+        $this->prepareDigestDownload(['one.pdf'], null);
+        Cache::put('pades-signatureTime-digest-file', 'legacy-time');
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'one.pdf', 'signed_file_contents' => 'signature-one',
+                'signed_files' => [['name' => 'one.pdf', 'contents' => 'signature-one']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertContent('%PDF-1.4 signed one');
+        $completion = json_decode((string) $this->requests[1]['request']->getBody(), true);
+        $this->assertSame(['legacy-time', 'signature-one'], [$completion['signatureTime'], $completion['signatureValue']]);
+    }
+
+    private function prepareDigestDownload(array $fileNames, ?array $signatureTimes): void
+    {
+        foreach ($fileNames as $fileName) {
+            Storage::put("/unsigned/digest-file/$fileName", '%PDF-1.4 ' . $fileName);
+        }
+        Cache::put('doc_id-digest-file', 'digest-document');
+        Cache::put('signType-digest-file', 'digest');
+        Cache::put('containerType-digest-file', 'pdf');
+        Cache::put('prepared-files-digest-file', array_map(fn ($fileName) => ['fileName' => $fileName], $fileNames));
+        if ($signatureTimes !== null) {
+            Cache::put('pades-signatureTimes-digest-file', $signatureTimes);
+        }
+    }
+
     public function testDigestSigningAddsEachSignatureToItsOwnPdf(): void
     {
         Storage::put('/unsigned/digest-file/one.pdf', '%PDF-1.4 one');

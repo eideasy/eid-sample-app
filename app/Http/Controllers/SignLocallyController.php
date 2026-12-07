@@ -402,17 +402,33 @@ class SignLocallyController extends Controller
     private function addPadesSignatures(string $fileId, array $data): ?array
     {
         $metaData = Cache::get("prepared-files-$fileId", []);
-        $signatureTimes = Cache::get("pades-signatureTimes-$fileId", []);
-        $signatures = array_column($data['signed_files'], 'contents', 'name');
+        $signedFiles = array_values($data['signed_files']);
+        // Every prepared PDF needs exactly one signature, or a signature could land on the wrong PDF.
+        if ($metaData === [] || count($signedFiles) !== count($metaData)) {
+            return null;
+        }
+
+        $signatureTimes = Cache::get("pades-signatureTimes-$fileId");
+        // Sessions prepared before batch digest signing stored a single time under the old key.
+        if ($signatureTimes === null && count($metaData) === 1) {
+            $legacyTime = Cache::get("pades-signatureTime-$fileId");
+            $signatureTimes = $legacyTime === null ? null : [$legacyTime];
+        }
+        $signatureTimes ??= [];
+
+        // Match every file by name when the response names them all, otherwise by preparation order. Never mix the two.
+        $signatures = array_column($signedFiles, 'contents', 'name');
+        $matchByName = array_diff(array_column($metaData, 'fileName'), array_keys($signatures)) === [];
         /** @var array|null $padesDssData */
         $padesDssData = $data['pades_dss_data'] ?? null;
 
-        $signedFiles = [];
+        $padesFiles = [];
         foreach ($metaData as $index => $file) {
-            // Match by name, falling back to the upload order the files were prepared in.
-            $signature = count($metaData) === 1
-                ? ($data['signed_file_contents'] ?? $data['signed_files'][0]['contents'] ?? null)
-                : ($signatures[$file['fileName']] ?? $data['signed_files'][$index]['contents'] ?? null);
+            $signature = match (true) {
+                count($metaData) === 1 => $data['signed_file_contents'] ?? $signedFiles[0]['contents'] ?? null,
+                $matchByName => $signatures[$file['fileName']],
+                default => $signedFiles[$index]['contents'] ?? null,
+            };
             $unsignedFile = Storage::get("/unsigned/$fileId/" . $file['fileName']);
             if (!is_string($signature) || !is_string($unsignedFile) || !isset($signatureTimes[$index])) {
                 return null;
@@ -426,10 +442,10 @@ class SignLocallyController extends Controller
             if (!isset($padesResponse['signedFile'])) {
                 return null;
             }
-            $signedFiles[] = base64_decode($padesResponse['signedFile']);
+            $padesFiles[] = base64_decode($padesResponse['signedFile']);
         }
 
-        return $signedFiles === [] ? null : $signedFiles;
+        return $padesFiles;
     }
 
     private function getSampleSignatureParams(): SignatureParameters
