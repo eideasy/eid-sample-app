@@ -46,8 +46,13 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
     automatic.dataset.preset = 'auto';
     const pdfSample = get('pdf-sample');
     pdfSample.dataset = {
-        sampleFile: '/samples/signing-demo.pdf', formatChoice: 'pdf',
-        filename: 'sample-agreement.pdf', mime: 'application/pdf',
+        sampleFile: '/samples/eideasy-sample-1.pdf', formatChoice: 'pdf',
+        filename: 'eideasy-sample-1.pdf', mime: 'application/pdf',
+    };
+    const twoPdfSample = get('two-pdf-sample');
+    twoPdfSample.dataset = {
+        sampleFile: '/samples/eideasy-sample-1.pdf|/samples/eideasy-sample-2.pdf', formatChoice: 'pdf',
+        filename: 'eideasy-sample-1.pdf|eideasy-sample-2.pdf', mime: 'application/pdf',
     };
     const xmlSample = get('xml-sample');
     xmlSample.dataset = {
@@ -64,7 +69,7 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
         if (selector === 'input[name="allowed_signature_levels[]"]') return levels;
         if (selector === 'input[name="containerType"]') return options;
         if (selector === '[data-preset]') return [automatic];
-        if (selector === '[data-sample-file]') return [pdfSample, xmlSample];
+        if (selector === '[data-sample-file]') return [pdfSample, twoPdfSample, xmlSample];
         return [];
     };
     form.querySelector = selector => {
@@ -225,8 +230,26 @@ test('sample PDF selection replaces the XML-only file picker filter', async () =
 
     const sampleButton = app.get('pdf-sample');
     await sampleButton.handlers.click({ currentTarget: sampleButton });
-    assert.equal(app.get('unsigned_file').files[0].name, 'sample-agreement.pdf');
+    assert.equal(app.get('unsigned_file').files[0].name, 'eideasy-sample-1.pdf');
     assert.equal(app.get('unsigned_file').accept, '.pdf,application/pdf');
+});
+
+test('the two-PDF sample loads both PDFs', async () => {
+    const app = fixture(Buffer.from('%PDF sample'));
+    const sampleButton = app.get('two-pdf-sample');
+    await sampleButton.handlers.click({ currentTarget: sampleButton });
+    // The sample dispatches a change event; let its asynchronous handler finish.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(Array.from(app.get('unsigned_file').files, file => file.name), ['eideasy-sample-1.pdf', 'eideasy-sample-2.pdf']);
+    assert.equal(app.get('file-error').textContent, '');
+    app.get('automatic').handlers.click();
+    assert.equal(app.get('start-signing').disabled, false);
+
+    const flow = app.get('signType');
+    flow.value = 'digest';
+    flow.handlers.change();
+    assert.equal(sampleButton.hidden, true);
+    assert.match(app.get('file-error').textContent, /one PDF/);
 });
 
 test('the XML sample replaces a PDF and selects a compatible output format', async () => {
@@ -355,7 +378,7 @@ test('request examples reflect placement, files and invitations without showing 
     edit('simple_sms', '+15005550006');
     edit('redirect_uri', 'https://private.example.test/secret');
     assert.deepEqual(body().signer, {
-        send_now: true,
+        send_now: false,
         first_name: '<signer first name>',
         last_name: null,
         contacts: [

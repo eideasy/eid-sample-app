@@ -195,7 +195,7 @@ class SignLocallyController extends Controller
 
         if (count($signerContacts) > 0) {
             $prepareParams['signer'] = [
-                'send_now'   => true,
+                'send_now'   => false,
                 'first_name' => $request->input('simple_firstname'),
                 'last_name'  => $request->input('simple_lastname'),
                 'contacts'   => $signerContacts
@@ -210,7 +210,12 @@ class SignLocallyController extends Controller
 
         $docId = $data['doc_id'] ?? null;
         if (($data['status'] ?? 'OK') !== 'OK' || !is_string($docId) || !preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $docId)) {
-            return $this->preparationFailed($request, 'The signing API could not prepare these files. Check the selected format, choose your files again and retry.');
+            Log::warning('Signing API prepare failed', [
+                'status' => $data['status'] ?? null,
+                'message' => $data['message'] ?? null,
+                'errors' => $data['errors'] ?? null,
+            ]);
+            return $this->preparationFailed($request, $this->prepareFailureMessage($data));
         }
 
         // We need to use this later to assemble or get the signed file.
@@ -257,6 +262,17 @@ class SignLocallyController extends Controller
             Cache::put("prepared-files-$fileId", $metaData);
             return redirect()->to("/sign-locally-sample?doc_id=$docId");
         }
+    }
+
+    private function prepareFailureMessage(array $data): string
+    {
+        $apiMessage = $data['message'] ?? null;
+        $message = 'The signing API could not prepare these files. Check the selected format, choose your files again and retry.';
+        if (is_string($apiMessage) && $apiMessage !== '') {
+            $message .= ' API response: ' . Str::limit($apiMessage, 200);
+        }
+
+        return $message;
     }
 
     private function preparationFailed(Request $request, string $message)

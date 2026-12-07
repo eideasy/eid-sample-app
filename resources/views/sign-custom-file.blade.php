@@ -10,7 +10,7 @@
             'multisign' => ['Multiple signers', 'Continue to a hosted management page to enter the names and email addresses of your signers.'],
         ];
         $formats = [
-            'pdf' => ['PDF', 'One PDF, signed in PAdES format. Open and verify the result in a PDF reader.'],
+            'pdf' => ['PDF', 'One or more PDFs, each signed in PAdES format. Digest signing accepts one PDF. Open and verify the result in a PDF reader.'],
             'asice' => ['ASiC-E', 'Bundle one or more files of any type into a single signed .asice container.'],
             'asice-for-each-file' => ['ASiC-E per file', 'Create a separate signed .asice container for each uploaded file.'],
             'enveloped-xades' => ['XML', 'Sign an XML file with an enveloped XAdES signature.'],
@@ -36,8 +36,11 @@
                         <p id="file-hint">PDF, XML or any file for an ASiC-E container.</p>
                     </div>
                     <div class="sample-file-options">
-                        <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/signing-demo.pdf') }}"
-                                data-format-choice="pdf" data-filename="sample-agreement.pdf" data-mime="application/pdf">Or try a sample PDF</button>
+                        <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/eideasy-sample-1.pdf') }}"
+                                data-format-choice="pdf" data-filename="eideasy-sample-1.pdf" data-mime="application/pdf">Or try a sample PDF</button>
+                        <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/eideasy-sample-1.pdf') }}|{{ asset('samples/eideasy-sample-2.pdf') }}"
+                                data-format-choice="pdf" data-filename="eideasy-sample-1.pdf|eideasy-sample-2.pdf" data-mime="application/pdf"
+                                @if(old('signType') === 'digest') hidden @endif>Try two sample PDFs</button>
                         <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/sample-invoice.xml') }}"
                                 data-format-choice="enveloped-xades" data-filename="sample-invoice.xml" data-mime="application/xml"
                                 @if(old('signType') === 'digest') hidden @endif>Try a sample XML file</button>
@@ -69,7 +72,7 @@
                 <div class="setup-section optional-settings">
                     <details @if($errors->hasAny(['simple_email','simple_sms','simple_firstname','simple_lastname'])) open @endif>
                         <summary><i data-lucide="user-round" aria-hidden="true"></i>Simple signature details <span class="optional-label">Optional</span></summary>
-                        <p class="field-hint">Enter the contact details of the person who needs to sign. When you continue and the document is prepared successfully, eID Easy sends that signer an invitation by email, SMS, or both, depending on what you provide. Leave these fields empty to skip the invitation. Names entered here are unverified.</p>
+                        <p class="field-hint">Enter the contact details of the person who needs to sign. eID Easy attaches these details to the document for the Email/SMS signing method. No invitation is sent. Signer details apply only to PDF output. Names entered here are unverified.</p>
                         <label for="simple_email">Signer’s email</label><input type="email" name="simple_email" id="simple_email" value="{{ old('simple_email') }}" autocomplete="email" data-event-name-onchange="signing_demo_simple_signature_email_changed">
                         <label for="simple_sms">Signer’s mobile number</label><input type="tel" name="simple_sms" id="simple_sms" value="{{ old('simple_sms') }}" placeholder="+372…" autocomplete="tel" data-event-name-onchange="signing_demo_phone_changed"><p class="field-hint">Include the country code, for example +37255512345.</p>
                         <div class="input-pair"><div><label for="simple_firstname">Signer’s first name</label><input name="simple_firstname" id="simple_firstname" value="{{ old('simple_firstname') }}" autocomplete="given-name" data-event-name-onchange="signing_demo_first_name_changed"></div><div><label for="simple_lastname">Signer’s last name</label><input name="simple_lastname" id="simple_lastname" value="{{ old('simple_lastname') }}" autocomplete="family-name" data-event-name-onchange="signing_demo_last_name_changed"></div></div>

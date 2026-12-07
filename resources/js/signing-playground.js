@@ -65,7 +65,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     function updateFormatControls() {
         const selected = format();
         sampleButtons.forEach(button => {
-            button.hidden = flow.value === 'digest' && button.dataset.formatChoice === 'enveloped-xades';
+            // Digest signing has no XML format and accepts one PDF.
+            button.hidden = flow.value === 'digest' && (button.dataset.formatChoice === 'enveloped-xades' || button.dataset.sampleFile.includes('|'));
         });
         form.querySelectorAll('input[name="containerType"]').forEach(option => {
             if (option.value === 'enveloped-xades' || option.value === 'asice-for-each-file') {
@@ -81,9 +82,9 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
 
     function validateFiles({ requireFiles = false } = {}) {
         const files = Array.from(input.files);
-        const problem = files.length || requireFiles ? fileProblem(files, format()) : '';
-        // Prefer a signed PDF for a single PDF. ASiC-E keeps every file in one bundle.
-        const suggestedFormat = problem && files.length ? (fileProblem(files, 'pdf') ? 'asice' : 'pdf') : '';
+        const problem = files.length || requireFiles ? fileProblem(files, format(), flow.value) : '';
+        // Prefer signed PDFs when every file is a PDF. ASiC-E keeps every file in one bundle.
+        const suggestedFormat = problem && files.length ? (fileProblem(files, 'pdf', flow.value) ? 'asice' : 'pdf') : '';
         showProblem(problem, suggestedFormat);
         return problem;
     }
@@ -130,7 +131,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         if (hasValue('simple_sms')) contacts.push({ type: 'sms', value: '<signer mobile number>' });
         if (contacts.length) {
             body.signer = {
-                send_now: true,
+                send_now: false,
                 first_name: hasValue('simple_firstname') ? '<signer first name>' : null,
                 last_name: hasValue('simple_lastname') ? '<signer last name>' : null,
                 contacts,
@@ -344,8 +345,9 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         updateAppearance();
         const files = Array.from(input.files);
         if (!files.length) { describe('Choose a PDF to preview it and position its visual signature. Other files can be signed in an ASiC-E container.'); return; }
-        if (!pdfSelected()) { describe(fileProblem(files, format()) || 'Your files are ready for the selected container format. PDF appearance settings are not used for this format.'); return; }
-        if (fileProblem(files, 'pdf')) { describe('Choose a single PDF to open the placement preview.'); return; }
+        if (!pdfSelected()) { describe(fileProblem(files, format(), flow.value) || 'Your files are ready for the selected container format. PDF appearance settings are not used for this format.'); return; }
+        const pdfProblem = fileProblem(files, 'pdf', flow.value);
+        if (pdfProblem) { describe(pdfProblem); return; }
         currentPage = Math.max(1, Math.trunc(Number(pageInput.value) || 1));
         loadingPreview = true;
         updateSubmitAvailability();
@@ -387,7 +389,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         // Old input includes this local content fingerprint after validation.
         // A different PDF must reset placement even if it reuses the filename.
         const files = Array.from(input.files);
-        const selectedFingerprint = fileProblem(files, 'pdf') ? '' : await documentFingerprint(files[0]);
+        const selectedFingerprint = fileProblem(files, 'pdf', flow.value) ? '' : await documentFingerprint(files[0]);
         if (revision !== selectionGeneration) return;
         const sameDocument = fingerprint !== '' && fingerprint === selectedFingerprint;
         fingerprintInput.value = selectedFingerprint;
@@ -436,13 +438,17 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         if (option.disabled) return;
         const revision = ++sampleGeneration;
         button.disabled = true;
+        // A sample button may load several files: their URLs and names are separated by "|".
+        const names = filename.split('|');
         try {
-            const response = await fetch(sampleFile);
-            if (!response.ok) throw new Error('Sample unavailable');
-            const blob = await response.blob();
+            const blobs = await Promise.all(sampleFile.split('|').map(async url => {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('Sample unavailable');
+                return response.blob();
+            }));
             if (revision !== sampleGeneration || submitting) return;
             const transfer = new DataTransfer();
-            transfer.items.add(new File([blob], filename, { type: mime }));
+            blobs.forEach((blob, index) => transfer.items.add(new File([blob], names[index], { type: mime })));
             input.files = transfer.files;
             option.checked = true;
             updateFormatControls();

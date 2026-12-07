@@ -37,10 +37,12 @@ class SigningPlaygroundRequest extends FormRequest
         $xml = $this->input('containerType') === 'enveloped-xades';
         $digest = $this->input('signType') === 'digest';
         $ignoreAppearance = !$pdf || $digest || $this->boolean('hide_pdf_visual');
+        // The PAdES digest helper prepares one PDF at a time. Other PDF flows sign a batch of PDFs.
+        $singlePdf = $pdf && $digest;
 
         return [
             'redirect_uri' => ['nullable', 'url:http,https', 'max:2048'],
-            'unsigned_file' => array_filter(['required', 'array', 'min:1', $pdf ? 'max:1' : null]),
+            'unsigned_file' => array_filter(['required', 'array', 'min:1', $singlePdf ? 'max:1' : null]),
             'unsigned_file.*' => array_filter(['bail', 'required', 'file', $pdf ? 'mimes:pdf' : null, $xml ? $this->validateXml(...) : null]),
             'signType' => ['required', Rule::in(['local', 'external', 'digest', 'eseal', 'multisign'])],
             'containerType' => ['required', Rule::in($digest ? ['asice', 'pdf'] : ['asice', 'pdf', 'enveloped-xades', 'asice-for-each-file'])],
@@ -75,8 +77,8 @@ class SigningPlaygroundRequest extends FormRequest
         return [
             'containerType.in' => 'Choose a format supported by your signing flow. Digest signing supports PDF and ASiC-E.',
             'unsigned_file.required' => 'Choose at least one file to sign.',
-            'unsigned_file.max' => 'PDF signing accepts one PDF. Use an ASiC-E format to sign multiple files.',
-            'unsigned_file.*.mimes' => 'PDF signing requires a PDF document.',
+            'unsigned_file.max' => 'Digest signing accepts one PDF. Choose another signing flow to sign multiple PDFs.',
+            'unsigned_file.*.mimes' => 'PDF signing requires PDF documents only.',
             'pdf_x.required_with' => 'Enter both X and Y, or leave both empty for automatic placement.',
             'pdf_y.required_with' => 'Enter both X and Y, or leave both empty for automatic placement.',
             'pdf_page.min' => 'The API page index must be zero or greater.',

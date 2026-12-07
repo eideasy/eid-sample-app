@@ -131,12 +131,51 @@ class SigningPlaygroundTest extends TestCase
         $this->assertCount(2, $this->prepared()['files']);
     }
 
-    public function testPdfRejectsExtraFilesBeforeCallingTheSigningService(): void
+    public function testPdfSignsMultiplePdfsInOneBatch(): void
+    {
+        $this->post('/sign-custom-file', $this->payload([
+            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('two.pdf', 1, 'application/pdf')],
+        ]))->assertRedirect();
+        $this->assertSame('pdf', $this->prepared()['container_type']);
+        $this->assertSame(['one.pdf', 'two.pdf'], array_column($this->prepared()['files'], 'fileName'));
+    }
+
+    public function testDigestPdfRejectsExtraFilesBeforeCallingTheSigningService(): void
     {
         $this->postJson('/sign-custom-file', $this->payload([
+            'signType' => 'digest',
             'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('two.pdf', 1, 'application/pdf')],
         ]))->assertUnprocessable()->assertJsonValidationErrors('unsigned_file');
         $this->assertCount(0, $this->requests);
+    }
+
+    public function testMultiplePdfsRejectNonPdfFiles(): void
+    {
+        $this->postJson('/sign-custom-file', $this->payload([
+            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('notes.txt', 1, 'text/plain')],
+        ]))->assertUnprocessable()->assertJsonValidationErrors('unsigned_file.1');
+        $this->assertCount(0, $this->requests);
+    }
+
+    public function testSimpleSignerDetailsAreSentWithoutAnInvitation(): void
+    {
+        $this->post('/sign-custom-file', $this->payload([
+            'simple_email' => 'signer@example.com', 'simple_sms' => '+37255512345', 'simple_firstname' => 'Test',
+        ]))->assertRedirect();
+        $this->assertSame([
+            'send_now' => false, 'first_name' => 'Test', 'last_name' => null,
+            'contacts' => [['type' => 'email', 'value' => 'signer@example.com'], ['type' => 'sms', 'value' => '+37255512345']],
+        ], $this->prepared()['signer']);
+    }
+
+    public function testOtherApiErrorsShowTheApiMessage(): void
+    {
+        $this->app->instance(Client::class, new Client(['handler' => new MockHandler([
+            new Response(422, [], '{"status":"ERROR","message":"The files field is required."}'),
+        ])]));
+
+        $this->post('/sign-custom-file', $this->payload())->assertRedirect('/sign-custom-file');
+        $this->get('/sign-custom-file')->assertOk()->assertSee('API response: The files field is required.');
     }
 
     public function testPdfRejectsNonPdfFilesAndIncompleteCoordinates(): void
@@ -218,7 +257,7 @@ class SigningPlaygroundTest extends TestCase
             'signType' => 'local',
             'unsigned_file' => [UploadedFile::fake()->createWithContent(
                 'sample.pdf',
-                file_get_contents(public_path('samples/signing-demo.pdf')),
+                file_get_contents(public_path('samples/eideasy-sample-1.pdf')),
             )],
         ]))->assertRedirect('/sign-locally-sample?doc_id=demo-document');
         Cache::put('available_methods-demo-document', ['smart-id-signature']);
