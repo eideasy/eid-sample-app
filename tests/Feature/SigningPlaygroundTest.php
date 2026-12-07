@@ -201,6 +201,35 @@ class SigningPlaygroundTest extends TestCase
         $this->assertCount(1, $this->requests);
     }
 
+    public function testDigestDownloadMatchesTheApisSignatureNamesByPreparationOrder(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'signature.pkcs7',
+                'signed_files' => [['name' => 'signature.pkcs7', 'contents' => 'signature-one'], ['name' => 'signature_1.pkcs7', 'contents' => 'signature-two']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed two')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertDownload('one.zip');
+        $completions = array_map(fn ($entry) => json_decode((string) $entry['request']->getBody(), true), array_slice($this->requests, 1));
+        $this->assertSame(['signature-one', 'signature-two'], array_column($completions, 'signatureValue'));
+    }
+
+    public function testDigestDownloadRejectsNamesThatOnlyPartlyMatchThePdfs(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(new Response(200, [], json_encode([
+            'status' => 'OK', 'filename' => 'two.pdf',
+            'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two'], ['name' => 'unexpected.pdf', 'contents' => 'signature-other']],
+        ])));
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertRedirect('/show-download-signed-file?file_id=digest-file');
+        $this->assertCount(1, $this->requests);
+    }
+
     public function testDigestDownloadSupportsSessionsPreparedWithTheSingleSignatureTime(): void
     {
         $this->prepareDigestDownload(['one.pdf'], null);

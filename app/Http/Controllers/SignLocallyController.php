@@ -416,9 +416,17 @@ class SignLocallyController extends Controller
         }
         $signatureTimes ??= [];
 
-        // Match every file by name when the response names them all, otherwise by preparation order. Never mix the two.
+        // The API names CAdES signatures signature.pkcs7, signature_1.pkcs7 and so on, in the order the files
+        // were prepared. Match by name only when the names pair one-to-one with the PDFs, by order only when no
+        // name refers to a PDF, and reject anything in between rather than risk signing the wrong PDF.
+        $fileNames = array_column($metaData, 'fileName');
+        $responseNames = array_column($signedFiles, 'name');
         $signatures = array_column($signedFiles, 'contents', 'name');
-        $matchByName = array_diff(array_column($metaData, 'fileName'), array_keys($signatures)) === [];
+        $matchByName = count(array_unique($responseNames)) === count($signedFiles)
+            && array_diff($fileNames, $responseNames) === [];
+        if (!$matchByName && array_intersect($responseNames, $fileNames) !== []) {
+            return null;
+        }
         /** @var array|null $padesDssData */
         $padesDssData = $data['pades_dss_data'] ?? null;
 
