@@ -140,6 +140,18 @@ class SigningPlaygroundTest extends TestCase
         $this->assertSame(['one.pdf', 'two.pdf'], array_column($this->prepared()['files'], 'fileName'));
     }
 
+    public function testFilesWithTheSameNameAreRejectedBeforeStoringThem(): void
+    {
+        foreach (['pdf', 'asice'] as $format) {
+            $this->postJson('/sign-custom-file', $this->payload([
+                'containerType' => $format,
+                'unsigned_file' => [UploadedFile::fake()->createWithContent('same.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('same.pdf', '%PDF-1.4 two')],
+            ]))->assertUnprocessable()->assertJsonValidationErrors(['unsigned_file' => 'different name']);
+        }
+        $this->assertCount(0, $this->requests);
+        $this->assertSame([], Storage::allFiles());
+    }
+
     public function testDigestSigningPreparesADigestForEveryPdf(): void
     {
         $this->mockSigningApi(

@@ -26,6 +26,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     // The other PDFs of a batch share the preview's page and placement, so they are checked too.
     let batchDocuments = [];
     let batchViews = [];
+    // PDF.js tasks of the preview being opened. Destroying a task stops its parsing and frees its document.
+    let loadingTasks = [];
     let page = null;
     let viewport = null;
     let currentPage = 1;
@@ -91,7 +93,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         const files = Array.from(input.files);
         const problem = files.length || requireFiles ? fileProblem(files, format()) : '';
         // Prefer signed PDFs when every file is a PDF. ASiC-E keeps every file in one bundle.
-        const suggestedFormat = problem && files.length ? (fileProblem(files, 'pdf') ? 'asice' : 'pdf') : '';
+        // No format fixes a problem that ASiC-E, which accepts any files, also has.
+        const suggestedFormat = problem && files.length && !fileProblem(files, 'asice') ? (fileProblem(files, 'pdf') ? 'asice' : 'pdf') : '';
         showProblem(problem, suggestedFormat);
         return problem;
     }
@@ -316,6 +319,11 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         }
     }
 
+    function cancelLoading() {
+        loadingTasks.forEach(task => task.destroy());
+        loadingTasks = [];
+    }
+
     function closeDocuments() {
         [documentPdf, ...batchDocuments].forEach(pdfDocument => { if (pdfDocument) pdfDocument.destroy(); });
         documentPdf = null;
@@ -346,6 +354,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         loadingPage = false;
         updateSubmitAvailability();
         if (renderTask) renderTask.cancel();
+        cancelLoading();
         closeDocuments();
         page = null;
         viewport = null;
@@ -372,17 +381,21 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             pdfjs.GlobalWorkerOptions.workerSrc = '/js/vendor/pdfjs/pdf.worker.js';
             const openDocument = async file => {
                 const data = new Uint8Array(await file.arrayBuffer());
+                if (revision !== generation) throw new Error('Preview superseded');
                 const task = pdfjs.getDocument({ data, isEvalSupported: false, cMapUrl: '/js/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/js/vendor/pdfjs/standard_fonts/' });
                 task.onPassword = () => { task.destroy(); };
+                loadingTasks.push(task);
                 return task.promise;
             };
             const results = await Promise.allSettled(files.map(openDocument));
+            if (revision !== generation) return;
             const loaded = results.filter(result => result.status === 'fulfilled').map(result => result.value);
-            if (revision !== generation || loaded.length !== files.length) {
-                loaded.forEach(pdfDocument => pdfDocument.destroy());
-                if (revision !== generation) return;
+            if (loaded.length !== files.length) {
+                cancelLoading();
                 throw new Error('A PDF could not be opened');
             }
+            // The documents now own the loaded PDFs; closeDocuments() frees them.
+            loadingTasks = [];
             [documentPdf, ...batchDocuments] = loaded;
             currentPage = pageIndex(pageInput.value, pageCount()) + 1;
             await renderPage();
@@ -401,6 +414,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         const revision = ++selectionGeneration;
         ++generation;
         ++renderGeneration;
+        // Stop opening the previous selection while the new one is fingerprinted.
+        cancelLoading();
         const fingerprintInput = el('placement-document-fingerprint');
         const fingerprint = fingerprintInput.value;
         fingerprintInput.value = '';

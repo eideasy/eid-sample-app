@@ -33,6 +33,8 @@ const isPdf = file => file.type === 'application/pdf' || /\.pdf$/i.test(file.nam
 
 function fileProblem(files, format) {
     if (!files.length) return 'Choose at least one file to continue.';
+    // Files are stored and sent to the API by name, so names must be unique.
+    if (new Set(files.map(file => file.name)).size !== files.length) return 'Each file needs a different name. Rename the duplicate files and try again.';
     if (format === 'pdf') {
         if (!files.every(isPdf)) return files.length === 1 ? 'Choose a PDF for this format.' : 'Choose only PDFs for this format.';
     }

@@ -6,7 +6,7 @@ const { File } = require('node:buffer');
 const { webcrypto, createHash } = require('node:crypto');
 const coordinates = require('../../resources/js/signature-coordinates');
 
-function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => new Blob([contents]), pagesFor = () => null) {
+function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => new Blob([contents]), pagesFor = () => null, documentGate = async () => {}) {
     const nodes = new Map();
     function node() {
         const classes = new Set();
@@ -85,6 +85,7 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
     get('placement-document-fingerprint').value = createHash('sha256').update(contents).digest('hex');
     get('preview-stage').clientWidth = 700;
     const loadedPages = [];
+    const tasks = [];
     // pagesFor(data) may return the page views of a specific PDF, e.g. [[0, 0, 300, 400]].
     const documentFor = data => {
         const views = pagesFor(Buffer.from(data)) || [[0, 0, 595, 842], [0, 0, 595, 842]];
@@ -109,7 +110,12 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
             files = [];
             items = { add: file => this.files.push(file) };
         },
-        pdfjsStub: { GlobalWorkerOptions: {}, getDocument: ({ data }) => ({ promise: Promise.resolve(documentFor(data)), destroy() {} }) },
+        pdfjsStub: { GlobalWorkerOptions: {}, getDocument: ({ data }) => {
+            const task = { destroyed: false, destroy() { this.destroyed = true; } };
+            task.promise = documentGate(data).then(() => documentFor(data));
+            tasks.push(task);
+            return task;
+        } },
     });
     async function select(data) {
         get('unsigned_file').files = [{ name: 'same-name.pdf', type: 'application/pdf', size: data.length,
@@ -121,7 +127,7 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
             size: data.length, arrayBuffer: async () => data }));
         await get('unsigned_file').handlers.change();
     }
-    return { get, select, selectMany, loadedPages, optionFor };
+    return { get, select, selectMany, loadedPages, optionFor, tasks };
 }
 
 test('same upload after validation restores and bounds-checks coordinates and page', async () => {
@@ -272,6 +278,22 @@ test('several PDFs can be signed with digest signing', async () => {
     assert.equal(app.get('pdf-page').hidden, false);
     assert.equal(app.get('file-error').textContent, '');
     assert.equal(app.get('start-signing').disabled, false);
+});
+
+test('replacing a selection cancels the PDFs still being opened', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const slow = Buffer.from('%PDF slow');
+    const app = fixture(slow, undefined, undefined, undefined, data => Buffer.from(data).equals(slow) ? gate : Promise.resolve());
+    const opening = app.selectMany(slow, Buffer.from('%PDF other'));
+    while (app.tasks.length < 2) await new Promise(resolve => setTimeout(resolve, 0));
+
+    await app.select(Buffer.from('%PDF replacement'));
+    assert.deepEqual(app.tasks.slice(0, 2).map(task => task.destroyed), [true, true]);
+    assert.equal(app.tasks[2].destroyed, false);
+    release();
+    await opening;
+    assert.equal(app.get('pdf-page').hidden, false);
 });
 
 test('a PDF batch limits pages and placement to what fits every PDF', async () => {
