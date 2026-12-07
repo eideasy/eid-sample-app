@@ -31,11 +31,9 @@ function pageIndex(displayPage, pageCount) {
 
 const isPdf = file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
-// The PAdES digest helper prepares one PDF at a time. Other flows sign a batch of PDFs.
-function fileProblem(files, format, flow = '') {
+function fileProblem(files, format) {
     if (!files.length) return 'Choose at least one file to continue.';
     if (format === 'pdf') {
-        if (flow === 'digest' && files.length !== 1) return 'Digest signing accepts one PDF at a time.';
         if (!files.every(isPdf)) return files.length === 1 ? 'Choose a PDF for this format.' : 'Choose only PDFs for this format.';
     }
     if (format === 'enveloped-xades' && files.some(file => !['application/xml', 'text/xml'].includes(file.type) && !/\.xml$/i.test(file.name))) return 'The XML format requires XML files.';

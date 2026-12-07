@@ -6,7 +6,7 @@ const { File } = require('node:buffer');
 const { webcrypto, createHash } = require('node:crypto');
 const coordinates = require('../../resources/js/signature-coordinates');
 
-function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => new Blob([contents])) {
+function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => new Blob([contents]), pagesFor = () => null) {
     const nodes = new Map();
     function node() {
         const classes = new Set();
@@ -85,13 +85,18 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
     get('placement-document-fingerprint').value = createHash('sha256').update(contents).digest('hex');
     get('preview-stage').clientWidth = 700;
     const loadedPages = [];
-    const pdf = { numPages: 2, destroy() {}, getPage: async number => {
+    // pagesFor(data) may return the page views of a specific PDF, e.g. [[0, 0, 300, 400]].
+    const documentFor = data => {
+        const views = pagesFor(Buffer.from(data)) || [[0, 0, 595, 842], [0, 0, 595, 842]];
+        return { numPages: views.length, destroy() {}, getPage: async number => pageFor(views[number - 1], number) };
+    };
+    const pageFor = async (view, number) => {
         loadedPages.push(number);
         await beforePageLoad(number);
-        return { view: [0, 0, 595, 842], getViewport: () => ({ width: 595, height: 842,
+        return { view, getViewport: () => ({ width: 595, height: 842,
             convertToViewportRectangle: rectangle => rectangle, convertToPdfPoint: (x, y) => [x, y] }),
             render: () => ({ promise: Promise.resolve(), cancel() {} }) };
-    } };
+    };
     const source = fs.readFileSync(require.resolve('../../resources/js/signing-playground'), 'utf8')
         .replace(/await import\([^;]+\);/, 'await Promise.resolve(pdfjsStub);');
     vm.runInNewContext(source, { require: () => ({ ...coordinates, documentFingerprint: file => coordinates.documentFingerprint(file, webcrypto) }),
@@ -104,14 +109,19 @@ function fixture(contents, beforePageLoad = () => {}, sampleBlob = async () => n
             files = [];
             items = { add: file => this.files.push(file) };
         },
-        pdfjsStub: { GlobalWorkerOptions: {}, getDocument: () => ({ promise: Promise.resolve(pdf), destroy() {} }) },
+        pdfjsStub: { GlobalWorkerOptions: {}, getDocument: ({ data }) => ({ promise: Promise.resolve(documentFor(data)), destroy() {} }) },
     });
     async function select(data) {
         get('unsigned_file').files = [{ name: 'same-name.pdf', type: 'application/pdf', size: data.length,
             arrayBuffer: async () => data }];
         await get('unsigned_file').handlers.change();
     }
-    return { get, select, loadedPages, optionFor };
+    async function selectMany(...documents) {
+        get('unsigned_file').files = documents.map((data, index) => ({ name: `document-${index + 1}.pdf`, type: 'application/pdf',
+            size: data.length, arrayBuffer: async () => data }));
+        await get('unsigned_file').handlers.change();
+    }
+    return { get, select, selectMany, loadedPages, optionFor };
 }
 
 test('same upload after validation restores and bounds-checks coordinates and page', async () => {
@@ -248,8 +258,42 @@ test('the two-PDF sample loads both PDFs', async () => {
     const flow = app.get('signType');
     flow.value = 'digest';
     flow.handlers.change();
-    assert.equal(sampleButton.hidden, true);
-    assert.match(app.get('file-error').textContent, /one PDF/);
+    assert.equal(sampleButton.hidden, false);
+    assert.equal(app.get('file-error').textContent, '');
+});
+
+test('several PDFs can be signed with digest signing', async () => {
+    const first = Buffer.from('%PDF first');
+    const app = fixture(first);
+    const flow = app.get('signType');
+    flow.value = 'digest';
+    flow.handlers.change();
+    await app.selectMany(first, Buffer.from('%PDF second'));
+    assert.equal(app.get('pdf-page').hidden, false);
+    assert.equal(app.get('file-error').textContent, '');
+    assert.equal(app.get('start-signing').disabled, false);
+});
+
+test('a PDF batch limits pages and placement to what fits every PDF', async () => {
+    const twoPages = Buffer.from('%PDF two pages');
+    const smallPage = Buffer.from('%PDF small page');
+    const app = fixture(twoPages, undefined, undefined, data => data.equals(smallPage) ? [[0, 0, 300, 400]] : null);
+    await app.selectMany(twoPages, smallPage);
+    // Page 2 exists only in the first PDF, so the shared page index stays on page 1.
+    assert.equal(app.get('pdf_page').max, 1);
+    assert.equal(app.get('pdf_page').value, 1);
+    assert.equal(app.get('next-page').disabled, true);
+
+    // Fits the first PDF's page but not the smaller second PDF.
+    app.get('pdf_x').value = '400'; app.get('pdf_y').value = '50';
+    app.get('pdf_x').handlers.input();
+    assert.match(app.get('placement-error').textContent, /safe area/);
+    assert.equal(app.get('start-signing').disabled, true);
+
+    app.get('pdf_x').value = '50';
+    app.get('pdf_x').handlers.input();
+    assert.equal(app.get('placement-error').textContent, '');
+    assert.equal(app.get('start-signing').disabled, false);
 });
 
 test('the XML sample replaces a PDF and selects a compatible output format', async () => {

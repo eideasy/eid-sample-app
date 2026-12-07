@@ -140,13 +140,65 @@ class SigningPlaygroundTest extends TestCase
         $this->assertSame(['one.pdf', 'two.pdf'], array_column($this->prepared()['files'], 'fileName'));
     }
 
-    public function testDigestPdfRejectsExtraFilesBeforeCallingTheSigningService(): void
+    public function testDigestSigningPreparesADigestForEveryPdf(): void
     {
-        $this->postJson('/sign-custom-file', $this->payload([
+        $this->mockSigningApi(
+            new Response(200, [], json_encode(['digest' => 'digest-one', 'signatureTime' => 'time-one'])),
+            new Response(200, [], json_encode(['digest' => 'digest-two', 'signatureTime' => 'time-two'])),
+            new Response(200, [], json_encode(['status' => 'OK', 'doc_id' => 'digest-document'])),
+        );
+
+        $this->post('/sign-custom-file', $this->payload([
             'signType' => 'digest',
-            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('two.pdf', 1, 'application/pdf')],
-        ]))->assertUnprocessable()->assertJsonValidationErrors('unsigned_file');
-        $this->assertCount(0, $this->requests);
+            'unsigned_file' => [UploadedFile::fake()->createWithContent('one.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('two.pdf', '%PDF-1.4 two')],
+        ]))->assertRedirect('/sign-locally-sample?doc_id=digest-document');
+
+        $prepare = json_decode((string) $this->requests[2]['request']->getBody(), true);
+        $this->assertSame('cades', $prepare['container_type']);
+        $this->assertSame(['one.pdf', 'two.pdf'], array_column($prepare['files'], 'fileName'));
+        $this->assertSame(['digest-one', 'digest-two'], array_column($prepare['files'], 'fileContent'));
+    }
+
+    public function testDigestSigningFailsClearlyWhenTheHelperCannotPrepareAPdf(): void
+    {
+        $this->mockSigningApi(
+            new Response(200, [], json_encode(['digest' => 'digest-one', 'signatureTime' => 'time-one'])),
+            new Response(200, [], json_encode(['status' => 'error'])),
+        );
+
+        $this->post('/sign-custom-file', $this->payload([
+            'signType' => 'digest',
+            'unsigned_file' => [UploadedFile::fake()->createWithContent('one.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('two.pdf', '%PDF-1.4 two')],
+        ]))->assertRedirect('/sign-custom-file');
+        $this->assertCount(2, $this->requests);
+        $this->get('/sign-custom-file')->assertOk()->assertSee('could not prepare two.pdf');
+    }
+
+    public function testDigestSigningAddsEachSignatureToItsOwnPdf(): void
+    {
+        Storage::put('/unsigned/digest-file/one.pdf', '%PDF-1.4 one');
+        Storage::put('/unsigned/digest-file/two.pdf', '%PDF-1.4 two');
+        Cache::put('doc_id-digest-file', 'digest-document');
+        Cache::put('signType-digest-file', 'digest');
+        Cache::put('containerType-digest-file', 'pdf');
+        Cache::put('prepared-files-digest-file', [['fileName' => 'one.pdf'], ['fileName' => 'two.pdf']]);
+        Cache::put('pades-signatureTimes-digest-file', ['time-one', 'time-two']);
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'one.pdf',
+                'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two'], ['name' => 'one.pdf', 'contents' => 'signature-one']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed two')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertDownload('one.zip');
+
+        $completions = array_map(fn ($entry) => json_decode((string) $entry['request']->getBody(), true), array_slice($this->requests, 1));
+        $this->assertSame([
+            [base64_encode('%PDF-1.4 one'), 'time-one', 'signature-one'],
+            [base64_encode('%PDF-1.4 two'), 'time-two', 'signature-two'],
+        ], array_map(fn ($body) => [$body['fileContent'], $body['signatureTime'], $body['signatureValue']], $completions));
     }
 
     public function testMultiplePdfsRejectNonPdfFiles(): void

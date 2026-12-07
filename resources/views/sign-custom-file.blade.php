@@ -10,7 +10,7 @@
             'multisign' => ['Multiple signers', 'Continue to a hosted management page to enter the names and email addresses of your signers.'],
         ];
         $formats = [
-            'pdf' => ['PDF', 'One or more PDFs, each signed in PAdES format. Digest signing accepts one PDF. Open and verify the result in a PDF reader.'],
+            'pdf' => ['PDF', 'One or more PDFs, each signed in PAdES format. Open and verify the result in a PDF reader.'],
             'asice' => ['ASiC-E', 'Bundle one or more files of any type into a single signed .asice container.'],
             'asice-for-each-file' => ['ASiC-E per file', 'Create a separate signed .asice container for each uploaded file.'],
             'enveloped-xades' => ['XML', 'Sign an XML file with an enveloped XAdES signature.'],
@@ -39,8 +39,7 @@
                         <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/eideasy-sample-1.pdf') }}"
                                 data-format-choice="pdf" data-filename="eideasy-sample-1.pdf" data-mime="application/pdf">Or try a sample PDF</button>
                         <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/eideasy-sample-1.pdf') }}|{{ asset('samples/eideasy-sample-2.pdf') }}"
-                                data-format-choice="pdf" data-filename="eideasy-sample-1.pdf|eideasy-sample-2.pdf" data-mime="application/pdf"
-                                @if(old('signType') === 'digest') hidden @endif>Try two sample PDFs</button>
+                                data-format-choice="pdf" data-filename="eideasy-sample-1.pdf|eideasy-sample-2.pdf" data-mime="application/pdf">Try two sample PDFs</button>
                         <button type="button" class="sample-file-button" data-sample-file="{{ asset('samples/sample-invoice.xml') }}"
                                 data-format-choice="enveloped-xades" data-filename="sample-invoice.xml" data-mime="application/xml"
                                 @if(old('signType') === 'digest') hidden @endif>Try a sample XML file</button>

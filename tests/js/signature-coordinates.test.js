@@ -34,8 +34,6 @@ test('PDF signing cannot silently discard extra files or accept a non-PDF', () =
     const pdf = { name: 'document.pdf', type: 'application/pdf' };
     assert.equal(fileProblem([pdf], 'pdf'), '');
     assert.equal(fileProblem([pdf, pdf], 'pdf'), '');
-    assert.equal(fileProblem([pdf, pdf], 'pdf', 'external'), '');
-    assert.match(fileProblem([pdf, pdf], 'pdf', 'digest'), /one PDF/);
     assert.match(fileProblem([pdf, { name: 'photo.jpg', type: 'image/jpeg' }], 'pdf'), /only PDFs/);
     assert.match(fileProblem([{ name: 'photo.jpg', type: 'image/jpeg' }], 'pdf'), /Choose a PDF/);
     assert.equal(fileProblem([{ name: 'photo.jpg' }, pdf], 'asice'), '');
