@@ -23,11 +23,15 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     const prepareTemplates = new WeakMap();
     const hasValue = field => el(field).value.trim() !== '';
     let documentPdf = null;
+    // The other PDFs of a batch share the preview's page and placement, so they are checked too.
+    let batchDocuments = [];
+    let batchViews = [];
+    // PDF.js tasks of the preview being opened. Destroying a task stops its parsing and frees its document.
+    let loadingTasks = [];
     let page = null;
     let viewport = null;
     let currentPage = 1;
     let renderTask = null;
-    let loadingTask = null;
     let generation = 0;
     let renderGeneration = 0;
     let pendingRender = Promise.resolve();
@@ -45,6 +49,12 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     const pdfSelected = () => format() === 'pdf';
     const appearanceAvailable = () => pdfSelected() && flow.value !== 'digest';
     const hasCustomPosition = () => xInput.value !== '' && yInput.value !== '';
+    const pageCount = () => Math.min(documentPdf.numPages, ...batchDocuments.map(pdfDocument => pdfDocument.numPages));
+    // The safe area common to the current page of every PDF in the batch.
+    const currentArea = () => page ? [page.view, ...batchViews].map(placementArea).reduce((shared, area) => ({
+        left: Math.max(shared.left, area.left), bottom: Math.max(shared.bottom, area.bottom),
+        right: Math.min(shared.right, area.right), top: Math.min(shared.top, area.top),
+    })) : null;
     const describe = message => { el('preview-message').textContent = message; };
     const levelsAvailable = () => flow.value !== 'eseal';
     const selectedLevels = () => levelInputs.filter(option => option.checked).map(option => option.value);
@@ -82,8 +92,9 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     function validateFiles({ requireFiles = false } = {}) {
         const files = Array.from(input.files);
         const problem = files.length || requireFiles ? fileProblem(files, format()) : '';
-        // Prefer a signed PDF for a single PDF. ASiC-E keeps every file in one bundle.
-        const suggestedFormat = problem && files.length ? (fileProblem(files, 'pdf') ? 'asice' : 'pdf') : '';
+        // Prefer signed PDFs when every file is a PDF. ASiC-E keeps every file in one bundle.
+        // No format fixes a problem that ASiC-E, which accepts any files, also has.
+        const suggestedFormat = problem && files.length && !fileProblem(files, 'asice') ? (fileProblem(files, 'pdf') ? 'asice' : 'pdf') : '';
         showProblem(problem, suggestedFormat);
         return problem;
     }
@@ -130,7 +141,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         if (hasValue('simple_sms')) contacts.push({ type: 'sms', value: '<signer mobile number>' });
         if (contacts.length) {
             body.signer = {
-                send_now: true,
+                send_now: false,
                 first_name: hasValue('simple_firstname') ? '<signer first name>' : null,
                 last_name: hasValue('simple_lastname') ? '<signer last name>' : null,
                 contacts,
@@ -186,7 +197,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
 
     function updateMarker() {
         const editable = appearanceAvailable() && !hiddenVisual.checked;
-        const area = page && viewport ? placementArea(page.view) : null;
+        const area = viewport ? currentArea() : null;
         const areaFits = area && fitsPlacement(area.left, area.bottom, area);
         const hasCoordinate = xInput.value !== '' || yInput.value !== '';
         const x = Number(xInput.value);
@@ -244,7 +255,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             field.disabled = !available || hiddenVisual.checked;
         });
         el('placement-fields').hidden = hiddenVisual.checked;
-        const area = page ? placementArea(page.view) : null;
+        const area = currentArea();
         form.querySelectorAll('[data-preset]').forEach(button => {
             button.disabled = button.dataset.preset !== 'auto' && (!area || !fitsPlacement(area.left, area.bottom, area));
         });
@@ -257,6 +268,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         const currentDocument = documentPdf;
         loadingPage = true;
         page = null;
+        batchViews = [];
         pointerOffset = null;
         updateAppearance();
         updateSubmitAvailability();
@@ -265,9 +277,10 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             if (renderTask) renderTask.cancel();
             await pendingRender.catch(() => {});
             if (revision !== renderGeneration || currentDocument !== documentPdf) return;
-            const loadedPage = await currentDocument.getPage(currentPage);
+            const [loadedPage, ...batchPages] = await Promise.all([currentDocument, ...batchDocuments].map(pdfDocument => pdfDocument.getPage(currentPage)));
             if (revision !== renderGeneration || currentDocument !== documentPdf) return;
             page = loadedPage;
+            batchViews = batchPages.map(batchPage => batchPage.view);
             const base = page.getViewport({ scale: 1 });
             const maxWidth = Math.max(100, stage.clientWidth - 48);
             const maxHeight = window.innerWidth > 900 ? 390 : 560;
@@ -284,11 +297,11 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             paper.hidden = false;
             el('preview-empty').hidden = true;
             el('page-navigation').hidden = false;
-            el('page-status').textContent = `Page ${currentPage} of ${documentPdf.numPages}`;
+            el('page-status').textContent = `Page ${currentPage} of ${pageCount()}`;
             el('previous-page').disabled = currentPage === 1;
-            el('next-page').disabled = currentPage === documentPdf.numPages;
+            el('next-page').disabled = currentPage === pageCount();
             pageInput.value = currentPage;
-            pageInput.max = documentPdf.numPages;
+            pageInput.max = pageCount();
             pageIndexInput.value = currentPage - 1;
             updateAppearance();
             renderTask = page.render({ canvasContext: canvas.getContext('2d'), viewport, transform: density === 1 ? null : [density, 0, 0, density, 0, 0] });
@@ -296,9 +309,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             try { await pendingRender; } catch (error) { if (error.name !== 'RenderingCancelledException') throw error; }
         } catch (error) {
             if (revision !== renderGeneration) return;
-            currentDocument.destroy();
-            documentPdf = null;
-            loadingTask = null;
+            closeDocuments();
             showPreviewUnavailable();
         } finally {
             if (revision === renderGeneration) {
@@ -306,6 +317,18 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
                 updateMarker();
             }
         }
+    }
+
+    function cancelLoading() {
+        loadingTasks.forEach(task => task.destroy());
+        loadingTasks = [];
+    }
+
+    function closeDocuments() {
+        [documentPdf, ...batchDocuments].forEach(pdfDocument => { if (pdfDocument) pdfDocument.destroy(); });
+        documentPdf = null;
+        batchDocuments = [];
+        batchViews = [];
     }
 
     function showPreviewUnavailable() {
@@ -318,7 +341,9 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         pageIndexInput.value = currentPage - 1;
         xInput.removeAttribute('max');
         yInput.removeAttribute('max');
-        describe('This PDF could not be previewed. It may be encrypted or unsupported. Choose another file or use automatic placement.');
+        describe(input.files.length > 1
+            ? 'One of the PDFs could not be previewed. It may be encrypted or unsupported. Choose other files or use automatic placement.'
+            : 'This PDF could not be previewed. It may be encrypted or unsupported. Choose another file or use automatic placement.');
         updateAppearance();
     }
 
@@ -329,9 +354,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         loadingPage = false;
         updateSubmitAvailability();
         if (renderTask) renderTask.cancel();
-        if (loadingTask) loadingTask.destroy();
-        if (documentPdf) documentPdf.destroy();
-        documentPdf = null;
+        cancelLoading();
+        closeDocuments();
         page = null;
         viewport = null;
         paper.hidden = true;
@@ -345,7 +369,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         const files = Array.from(input.files);
         if (!files.length) { describe('Choose a PDF to preview it and position its visual signature. Other files can be signed in an ASiC-E container.'); return; }
         if (!pdfSelected()) { describe(fileProblem(files, format()) || 'Your files are ready for the selected container format. PDF appearance settings are not used for this format.'); return; }
-        if (fileProblem(files, 'pdf')) { describe('Choose a single PDF to open the placement preview.'); return; }
+        const pdfProblem = fileProblem(files, 'pdf');
+        if (pdfProblem) { describe(pdfProblem); return; }
         currentPage = Math.max(1, Math.trunc(Number(pageInput.value) || 1));
         loadingPreview = true;
         updateSubmitAvailability();
@@ -354,15 +379,25 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             const pdfjs = await import(/* webpackIgnore: true */ '/js/vendor/pdfjs/pdf.js');
             if (revision !== generation) return;
             pdfjs.GlobalWorkerOptions.workerSrc = '/js/vendor/pdfjs/pdf.worker.js';
-            const data = new Uint8Array(await files[0].arrayBuffer());
+            const openDocument = async file => {
+                const data = new Uint8Array(await file.arrayBuffer());
+                if (revision !== generation) throw new Error('Preview superseded');
+                const task = pdfjs.getDocument({ data, isEvalSupported: false, cMapUrl: '/js/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/js/vendor/pdfjs/standard_fonts/' });
+                task.onPassword = () => { task.destroy(); };
+                loadingTasks.push(task);
+                return task.promise;
+            };
+            const results = await Promise.allSettled(files.map(openDocument));
             if (revision !== generation) return;
-            const task = pdfjs.getDocument({ data, isEvalSupported: false, cMapUrl: '/js/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/js/vendor/pdfjs/standard_fonts/' });
-            loadingTask = task;
-            task.onPassword = () => { task.destroy(); };
-            const loaded = await task.promise;
-            if (revision !== generation) { loaded.destroy(); return; }
-            documentPdf = loaded;
-            currentPage = pageIndex(pageInput.value, documentPdf.numPages) + 1;
+            const loaded = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+            if (loaded.length !== files.length) {
+                cancelLoading();
+                throw new Error('A PDF could not be opened');
+            }
+            // The documents now own the loaded PDFs; closeDocuments() frees them.
+            loadingTasks = [];
+            [documentPdf, ...batchDocuments] = loaded;
+            currentPage = pageIndex(pageInput.value, pageCount()) + 1;
             await renderPage();
         } catch (error) {
             if (revision === generation) showPreviewUnavailable();
@@ -379,6 +414,8 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         const revision = ++selectionGeneration;
         ++generation;
         ++renderGeneration;
+        // Stop opening the previous selection while the new one is fingerprinted.
+        cancelLoading();
         const fingerprintInput = el('placement-document-fingerprint');
         const fingerprint = fingerprintInput.value;
         fingerprintInput.value = '';
@@ -436,13 +473,17 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
         if (option.disabled) return;
         const revision = ++sampleGeneration;
         button.disabled = true;
+        // A sample button may load several files: their URLs and names are separated by "|".
+        const names = filename.split('|');
         try {
-            const response = await fetch(sampleFile);
-            if (!response.ok) throw new Error('Sample unavailable');
-            const blob = await response.blob();
+            const blobs = await Promise.all(sampleFile.split('|').map(async url => {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('Sample unavailable');
+                return response.blob();
+            }));
             if (revision !== sampleGeneration || submitting) return;
             const transfer = new DataTransfer();
-            transfer.items.add(new File([blob], filename, { type: mime }));
+            blobs.forEach((blob, index) => transfer.items.add(new File([blob], names[index], { type: mime })));
             input.files = transfer.files;
             option.checked = true;
             updateFormatControls();
@@ -481,14 +522,14 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
     hiddenVisual.addEventListener('change', updateAppearance);
     [xInput, yInput].forEach(field => field.addEventListener('input', updateMarker));
     pageInput.addEventListener('change', async () => {
-        if (documentPdf) { currentPage = pageIndex(pageInput.value, documentPdf.numPages) + 1; await renderPage(); }
+        if (documentPdf) { currentPage = pageIndex(pageInput.value, pageCount()) + 1; await renderPage(); }
         else {
             pageIndexInput.value = Math.max(0, Math.trunc(Number(pageInput.value) || 1) - 1);
             updateRequestExample();
         }
     });
     el('previous-page').addEventListener('click', async () => { currentPage = Math.max(1, currentPage - 1); await renderPage(); });
-    el('next-page').addEventListener('click', async () => { currentPage = Math.min(documentPdf.numPages, currentPage + 1); await renderPage(); });
+    el('next-page').addEventListener('click', async () => { currentPage = Math.min(pageCount(), currentPage + 1); await renderPage(); });
     form.querySelectorAll('[data-preset]').forEach(button => button.addEventListener('click', () => {
         if (button.dataset.preset === 'auto') {
             xInput.value = '';
@@ -497,7 +538,7 @@ const { clamp, placementArea, fitsPlacement, signatureWidth, signatureHeight, pa
             return;
         }
         if (!page) return;
-        const area = placementArea(page.view);
+        const area = currentArea();
         if (!fitsPlacement(area.left, area.bottom, area)) return;
         setPosition(button.dataset.preset === 'left' ? area.left : area.right - signatureWidth, area.bottom);
     }));

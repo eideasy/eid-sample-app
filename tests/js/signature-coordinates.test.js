@@ -30,13 +30,22 @@ test('human page numbers map to valid zero-based API indexes', () => {
     assert.equal(pageIndex(100, 3), 2);
     assert.equal(pageIndex(-1, 3), 0);
 });
-test('PDF signing cannot silently discard extra files or accept a non-PDF', () => {
+test('PDF signing accepts several PDFs but not a non-PDF', () => {
     const pdf = { name: 'document.pdf', type: 'application/pdf' };
     assert.equal(fileProblem([pdf], 'pdf'), '');
-    assert.match(fileProblem([pdf, pdf], 'pdf'), /one file/);
+    assert.equal(fileProblem([pdf, { ...pdf, name: 'second.pdf' }], 'pdf'), '');
+    assert.match(fileProblem([pdf, { name: 'photo.jpg', type: 'image/jpeg' }], 'pdf'), /only PDFs/);
     assert.match(fileProblem([{ name: 'photo.jpg', type: 'image/jpeg' }], 'pdf'), /Choose a PDF/);
     assert.equal(fileProblem([{ name: 'photo.jpg' }, pdf], 'asice'), '');
     assert.match(fileProblem([{ name: 'document.pdf' }], 'enveloped-xades'), /XML/);
+});
+
+// Files are stored and sent to the API by name, so duplicates would overwrite each other.
+test('files with the same name are rejected in every format', () => {
+    const pdf = { name: 'document.pdf', type: 'application/pdf' };
+    for (const format of ['pdf', 'asice', 'asice-for-each-file']) {
+        assert.match(fileProblem([pdf, { ...pdf }], format), /different name/);
+    }
 });
 
 // File identity is based on contents, not a reused filename or file size.

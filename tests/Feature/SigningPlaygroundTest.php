@@ -131,12 +131,190 @@ class SigningPlaygroundTest extends TestCase
         $this->assertCount(2, $this->prepared()['files']);
     }
 
-    public function testPdfRejectsExtraFilesBeforeCallingTheSigningService(): void
+    public function testPdfSignsMultiplePdfsInOneBatch(): void
+    {
+        $this->post('/sign-custom-file', $this->payload([
+            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('two.pdf', 1, 'application/pdf')],
+        ]))->assertRedirect();
+        $this->assertSame('pdf', $this->prepared()['container_type']);
+        $this->assertSame(['one.pdf', 'two.pdf'], array_column($this->prepared()['files'], 'fileName'));
+    }
+
+    public function testFilesWithTheSameNameAreRejectedBeforeStoringThem(): void
+    {
+        foreach (['pdf', 'asice'] as $format) {
+            $this->postJson('/sign-custom-file', $this->payload([
+                'containerType' => $format,
+                'unsigned_file' => [UploadedFile::fake()->createWithContent('same.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('same.pdf', '%PDF-1.4 two')],
+            ]))->assertUnprocessable()->assertJsonValidationErrors(['unsigned_file' => 'different name']);
+        }
+        $this->assertCount(0, $this->requests);
+        $this->assertSame([], Storage::allFiles());
+    }
+
+    public function testDigestSigningPreparesADigestForEveryPdf(): void
+    {
+        $this->mockSigningApi(
+            new Response(200, [], json_encode(['digest' => 'digest-one', 'signatureTime' => 'time-one'])),
+            new Response(200, [], json_encode(['digest' => 'digest-two', 'signatureTime' => 'time-two'])),
+            new Response(200, [], json_encode(['status' => 'OK', 'doc_id' => 'digest-document'])),
+        );
+
+        $this->post('/sign-custom-file', $this->payload([
+            'signType' => 'digest',
+            'unsigned_file' => [UploadedFile::fake()->createWithContent('one.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('two.pdf', '%PDF-1.4 two')],
+        ]))->assertRedirect('/sign-locally-sample?doc_id=digest-document');
+
+        $prepare = json_decode((string) $this->requests[2]['request']->getBody(), true);
+        $this->assertSame('cades', $prepare['container_type']);
+        $this->assertSame(['one.pdf', 'two.pdf'], array_column($prepare['files'], 'fileName'));
+        $this->assertSame(['digest-one', 'digest-two'], array_column($prepare['files'], 'fileContent'));
+    }
+
+    public function testDigestSigningFailsClearlyWhenTheHelperCannotPrepareAPdf(): void
+    {
+        $this->mockSigningApi(
+            new Response(200, [], json_encode(['digest' => 'digest-one', 'signatureTime' => 'time-one'])),
+            new Response(200, [], json_encode(['status' => 'error'])),
+        );
+
+        $this->post('/sign-custom-file', $this->payload([
+            'signType' => 'digest',
+            'unsigned_file' => [UploadedFile::fake()->createWithContent('one.pdf', '%PDF-1.4 one'), UploadedFile::fake()->createWithContent('two.pdf', '%PDF-1.4 two')],
+        ]))->assertRedirect('/sign-custom-file');
+        $this->assertCount(2, $this->requests);
+        $this->get('/sign-custom-file')->assertOk()->assertSee('could not prepare two.pdf');
+    }
+
+    public function testDigestDownloadRejectsAResponseMissingASignature(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(new Response(200, [], json_encode([
+            'status' => 'OK', 'filename' => 'one.pdf',
+            'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two']],
+        ])));
+
+        $this->get('/download-signed-file?file_id=digest-file')
+            ->assertRedirect('/show-download-signed-file?file_id=digest-file')
+            ->assertSessionHas('message', fn ($message) => str_contains($message, 'could not add the signature'));
+        // Only the download request was made: no PDF was assembled.
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function testDigestDownloadMatchesTheApisSignatureNamesByPreparationOrder(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'signature.pkcs7',
+                'signed_files' => [['name' => 'signature.pkcs7', 'contents' => 'signature-one'], ['name' => 'signature_1.pkcs7', 'contents' => 'signature-two']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed two')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertDownload('one.zip');
+        $completions = array_map(fn ($entry) => json_decode((string) $entry['request']->getBody(), true), array_slice($this->requests, 1));
+        $this->assertSame(['signature-one', 'signature-two'], array_column($completions, 'signatureValue'));
+    }
+
+    public function testDigestDownloadRejectsNamesThatOnlyPartlyMatchThePdfs(): void
+    {
+        $this->prepareDigestDownload(['one.pdf', 'two.pdf'], ['time-one', 'time-two']);
+        $this->mockSigningApi(new Response(200, [], json_encode([
+            'status' => 'OK', 'filename' => 'two.pdf',
+            'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two'], ['name' => 'unexpected.pdf', 'contents' => 'signature-other']],
+        ])));
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertRedirect('/show-download-signed-file?file_id=digest-file');
+        $this->assertCount(1, $this->requests);
+    }
+
+    public function testDigestDownloadSupportsSessionsPreparedWithTheSingleSignatureTime(): void
+    {
+        $this->prepareDigestDownload(['one.pdf'], null);
+        Cache::put('pades-signatureTime-digest-file', 'legacy-time');
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'one.pdf', 'signed_file_contents' => 'signature-one',
+                'signed_files' => [['name' => 'one.pdf', 'contents' => 'signature-one']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertContent('%PDF-1.4 signed one');
+        $completion = json_decode((string) $this->requests[1]['request']->getBody(), true);
+        $this->assertSame(['legacy-time', 'signature-one'], [$completion['signatureTime'], $completion['signatureValue']]);
+    }
+
+    private function prepareDigestDownload(array $fileNames, ?array $signatureTimes): void
+    {
+        foreach ($fileNames as $fileName) {
+            Storage::put("/unsigned/digest-file/$fileName", '%PDF-1.4 ' . $fileName);
+        }
+        Cache::put('doc_id-digest-file', 'digest-document');
+        Cache::put('signType-digest-file', 'digest');
+        Cache::put('containerType-digest-file', 'pdf');
+        Cache::put('prepared-files-digest-file', array_map(fn ($fileName) => ['fileName' => $fileName], $fileNames));
+        if ($signatureTimes !== null) {
+            Cache::put('pades-signatureTimes-digest-file', $signatureTimes);
+        }
+    }
+
+    public function testDigestSigningAddsEachSignatureToItsOwnPdf(): void
+    {
+        Storage::put('/unsigned/digest-file/one.pdf', '%PDF-1.4 one');
+        Storage::put('/unsigned/digest-file/two.pdf', '%PDF-1.4 two');
+        Cache::put('doc_id-digest-file', 'digest-document');
+        Cache::put('signType-digest-file', 'digest');
+        Cache::put('containerType-digest-file', 'pdf');
+        Cache::put('prepared-files-digest-file', [['fileName' => 'one.pdf'], ['fileName' => 'two.pdf']]);
+        Cache::put('pades-signatureTimes-digest-file', ['time-one', 'time-two']);
+        $this->mockSigningApi(
+            new Response(200, [], json_encode([
+                'status' => 'OK', 'filename' => 'one.pdf',
+                'signed_files' => [['name' => 'two.pdf', 'contents' => 'signature-two'], ['name' => 'one.pdf', 'contents' => 'signature-one']],
+            ])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed one')])),
+            new Response(200, [], json_encode(['signedFile' => base64_encode('%PDF-1.4 signed two')])),
+        );
+
+        $this->get('/download-signed-file?file_id=digest-file')->assertOk()->assertDownload('one.zip');
+
+        $completions = array_map(fn ($entry) => json_decode((string) $entry['request']->getBody(), true), array_slice($this->requests, 1));
+        $this->assertSame([
+            [base64_encode('%PDF-1.4 one'), 'time-one', 'signature-one'],
+            [base64_encode('%PDF-1.4 two'), 'time-two', 'signature-two'],
+        ], array_map(fn ($body) => [$body['fileContent'], $body['signatureTime'], $body['signatureValue']], $completions));
+    }
+
+    public function testMultiplePdfsRejectNonPdfFiles(): void
     {
         $this->postJson('/sign-custom-file', $this->payload([
-            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('two.pdf', 1, 'application/pdf')],
-        ]))->assertUnprocessable()->assertJsonValidationErrors('unsigned_file');
+            'unsigned_file' => [UploadedFile::fake()->create('one.pdf', 1, 'application/pdf'), UploadedFile::fake()->create('notes.txt', 1, 'text/plain')],
+        ]))->assertUnprocessable()->assertJsonValidationErrors('unsigned_file.1');
         $this->assertCount(0, $this->requests);
+    }
+
+    public function testSimpleSignerDetailsAreSentWithoutAnInvitation(): void
+    {
+        $this->post('/sign-custom-file', $this->payload([
+            'simple_email' => 'signer@example.com', 'simple_sms' => '+37255512345', 'simple_firstname' => 'Test',
+        ]))->assertRedirect();
+        $this->assertSame([
+            'send_now' => false, 'first_name' => 'Test', 'last_name' => null,
+            'contacts' => [['type' => 'email', 'value' => 'signer@example.com'], ['type' => 'sms', 'value' => '+37255512345']],
+        ], $this->prepared()['signer']);
+    }
+
+    public function testOtherApiErrorsShowTheApiMessage(): void
+    {
+        $this->app->instance(Client::class, new Client(['handler' => new MockHandler([
+            new Response(422, [], '{"status":"ERROR","message":"The files field is required."}'),
+        ])]));
+
+        $this->post('/sign-custom-file', $this->payload())->assertRedirect('/sign-custom-file');
+        $this->get('/sign-custom-file')->assertOk()->assertSee('API response: The files field is required.');
     }
 
     public function testPdfRejectsNonPdfFilesAndIncompleteCoordinates(): void
@@ -218,7 +396,7 @@ class SigningPlaygroundTest extends TestCase
             'signType' => 'local',
             'unsigned_file' => [UploadedFile::fake()->createWithContent(
                 'sample.pdf',
-                file_get_contents(public_path('samples/signing-demo.pdf')),
+                file_get_contents(public_path('samples/eideasy-sample-1.pdf')),
             )],
         ]))->assertRedirect('/sign-locally-sample?doc_id=demo-document');
         Cache::put('available_methods-demo-document', ['smart-id-signature']);

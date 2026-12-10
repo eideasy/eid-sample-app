@@ -29,11 +29,14 @@ function pageIndex(displayPage, pageCount) {
     return clamp(Math.trunc(Number(displayPage) || 1), 1, pageCount) - 1;
 }
 
+const isPdf = file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+
 function fileProblem(files, format) {
     if (!files.length) return 'Choose at least one file to continue.';
+    // Files are stored and sent to the API by name, so names must be unique.
+    if (new Set(files.map(file => file.name)).size !== files.length) return 'Each file needs a different name. Rename the duplicate files and try again.';
     if (format === 'pdf') {
-        if (files.length !== 1) return 'PDF signing accepts one file at a time.';
-        if (files[0].type !== 'application/pdf' && !/\.pdf$/i.test(files[0].name)) return 'Choose a PDF for this format.';
+        if (!files.every(isPdf)) return files.length === 1 ? 'Choose a PDF for this format.' : 'Choose only PDFs for this format.';
     }
     if (format === 'enveloped-xades' && files.some(file => !['application/xml', 'text/xml'].includes(file.type) && !/\.xml$/i.test(file.name))) return 'The XML format requires XML files.';
     return '';
