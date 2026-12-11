@@ -111,16 +111,21 @@ class SignLocallyController extends Controller
         $additionalPrepareParams = [];
         if ($signType === "digest" && $containerType === "pdf") {
             $signatureContainer = 'cades';
-            try {
-                $padesResponse = $this->pades->getPadesDigest($sourceFiles[0]['fileContent']);
-            } catch (GuzzleException | \TypeError) {
-                $padesResponse = [];
+            // Each PDF gets its own digest. The signature time is needed later to add the signature to that PDF.
+            $signatureTimes = [];
+            foreach ($sourceFiles as $index => $sourceFile) {
+                try {
+                    $padesResponse = $this->pades->getPadesDigest($sourceFile['fileContent']);
+                } catch (GuzzleException | \TypeError) {
+                    $padesResponse = [];
+                }
+                if (!isset($padesResponse['digest'], $padesResponse['signatureTime'])) {
+                    return $this->preparationFailed($request, 'The PDF digest helper could not prepare ' . $sourceFile['fileName'] . '. Try a different PDF or another signing flow.');
+                }
+                $metaData[$index]['fileContent'] = $padesResponse['digest']; // Modified PDF digest will be signed.
+                $signatureTimes[] = $padesResponse['signatureTime'];
             }
-            if (!isset($padesResponse['digest'], $padesResponse['signatureTime'])) {
-                return $this->preparationFailed($request, 'The PDF digest helper could not prepare this file. Try a different PDF or another signing flow.');
-            }
-            $metaData[0]['fileContent'] = $padesResponse['digest']; // Modified PDF digest will be signed.
-            Cache::put("pades-signatureTime-$fileId", $padesResponse['signatureTime']);
+            Cache::put("pades-signatureTimes-$fileId", $signatureTimes);
         } elseif ($signType === "digest" && $containerType === "asice") {
             $signatureContainer = 'xades';
             $asice              = new Asice();
@@ -195,7 +200,7 @@ class SignLocallyController extends Controller
 
         if (count($signerContacts) > 0) {
             $prepareParams['signer'] = [
-                'send_now'   => true,
+                'send_now'   => false,
                 'first_name' => $request->input('simple_firstname'),
                 'last_name'  => $request->input('simple_lastname'),
                 'contacts'   => $signerContacts
@@ -210,7 +215,12 @@ class SignLocallyController extends Controller
 
         $docId = $data['doc_id'] ?? null;
         if (($data['status'] ?? 'OK') !== 'OK' || !is_string($docId) || !preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $docId)) {
-            return $this->preparationFailed($request, 'The signing API could not prepare these files. Check the selected format, choose your files again and retry.');
+            Log::warning('Signing API prepare failed', [
+                'status' => $data['status'] ?? null,
+                'message' => $data['message'] ?? null,
+                'errors' => $data['errors'] ?? null,
+            ]);
+            return $this->preparationFailed($request, $this->prepareFailureMessage($data));
         }
 
         // We need to use this later to assemble or get the signed file.
@@ -257,6 +267,17 @@ class SignLocallyController extends Controller
             Cache::put("prepared-files-$fileId", $metaData);
             return redirect()->to("/sign-locally-sample?doc_id=$docId");
         }
+    }
+
+    private function prepareFailureMessage(array $data): string
+    {
+        $apiMessage = $data['message'] ?? null;
+        $message = 'The signing API could not prepare these files. Check the selected format, choose your files again and retry.';
+        if (is_string($apiMessage) && $apiMessage !== '') {
+            $message .= ' API response: ' . Str::limit($apiMessage, 200);
+        }
+
+        return $message;
     }
 
     private function preparationFailed(Request $request, string $message)
@@ -313,9 +334,21 @@ class SignLocallyController extends Controller
         }
 
         $fileName = $data['filename'];
-        $signedFilesContent = [];
-        foreach ($data['signed_files'] as $file) {
-            $signedFilesContent[] = base64_decode($file['contents']);
+        $padesDigest = $signType === 'digest' && $containerType === 'pdf';
+        if ($padesDigest) {
+            // The API returns a CAdES signature for each PDF digest. Add each one to its own PDF.
+            $signedFilesContent = $this->addPadesSignatures($fileId, $data);
+            if ($signedFilesContent === null) {
+                return redirect(url()->query('/show-download-signed-file', ['file_id' => $fileId]))
+                    ->with('alert-class', 'alert-warning')
+                    ->with('message', 'The PDF digest helper could not add the signature to your PDF. Try downloading again.');
+            }
+            $fileName = Cache::get("prepared-files-$fileId")[0]['fileName'];
+        } else {
+            $signedFilesContent = [];
+            foreach ($data['signed_files'] as $file) {
+                $signedFilesContent[] = base64_decode($file['contents']);
+            }
         }
 
         if (count($signedFilesContent) > 1) {
@@ -333,16 +366,8 @@ class SignLocallyController extends Controller
         $signedFileContents = $data['signed_file_contents'];
 
         // Assemble signed file and make sure its in binary form before downloading.
-        if ($signType === "digest" && $containerType === "pdf") {
-            $metaData      = Cache::get("prepared-files-$fileId");
-            $fileName      = $metaData[0]['fileName'];
-            $signatureTime = Cache::get("pades-signatureTime-$fileId");
-            /** @var array $padesDssData */
-            $padesDssData = $data['pades_dss_data'] ?? null;
-
-            $unsignedFile       = Storage::get("/unsigned/$fileId/" . $fileName);
-            $padesResponse      = $this->pades->addSignaturePades($unsignedFile, $signatureTime, $signedFileContents, $padesDssData);
-            $signedFileContents = base64_decode($padesResponse['signedFile']);
+        if ($padesDigest) {
+            $signedFileContents = $signedFilesContent[0];
         } elseif ($signType === "digest" && $containerType === "asice") {
             $fileName           = "container-$fileId.asice";
             $asice              = new Asice();
@@ -369,6 +394,66 @@ class SignLocallyController extends Controller
         ];
 
         return Response::make($signedFileContents, 200, $headers);
+    }
+
+    /**
+     * @return string[]|null The signed PDFs in upload order, or null when one could not be assembled.
+     */
+    private function addPadesSignatures(string $fileId, array $data): ?array
+    {
+        $metaData = Cache::get("prepared-files-$fileId", []);
+        $signedFiles = array_values($data['signed_files']);
+        // Every prepared PDF needs exactly one signature, or a signature could land on the wrong PDF.
+        if ($metaData === [] || count($signedFiles) !== count($metaData)) {
+            return null;
+        }
+
+        $signatureTimes = Cache::get("pades-signatureTimes-$fileId");
+        // Sessions prepared before batch digest signing stored a single time under the old key.
+        if ($signatureTimes === null && count($metaData) === 1) {
+            $legacyTime = Cache::get("pades-signatureTime-$fileId");
+            $signatureTimes = $legacyTime === null ? null : [$legacyTime];
+        }
+        $signatureTimes ??= [];
+
+        // The API names CAdES signatures signature.pkcs7, signature_1.pkcs7 and so on, in the order the files
+        // were prepared. Match by name only when the names pair one-to-one with the PDFs, by order only when no
+        // name refers to a PDF, and reject anything in between rather than risk signing the wrong PDF.
+        $fileNames = array_column($metaData, 'fileName');
+        $responseNames = array_column($signedFiles, 'name');
+        $signatures = array_column($signedFiles, 'contents', 'name');
+        $matchByName = count(array_unique($responseNames)) === count($signedFiles)
+            && array_diff($fileNames, $responseNames) === [];
+        if (!$matchByName && array_intersect($responseNames, $fileNames) !== []) {
+            return null;
+        }
+        /** @var array|null $padesDssData */
+        $padesDssData = $data['pades_dss_data'] ?? null;
+
+        $padesFiles = [];
+        foreach ($metaData as $index => $file) {
+            $signature = match (true) {
+                count($metaData) === 1 => $data['signed_file_contents'] ?? $signedFiles[0]['contents'] ?? null,
+                $matchByName => $signatures[$file['fileName']],
+                default => $signedFiles[$index]['contents'] ?? null,
+            };
+            $unsignedFile = Storage::get("/unsigned/$fileId/" . $file['fileName']);
+            if (!is_string($signature) || !is_string($unsignedFile) || !isset($signatureTimes[$index])) {
+                return null;
+            }
+
+            try {
+                $padesResponse = $this->pades->addSignaturePades($unsignedFile, $signatureTimes[$index], $signature, $padesDssData);
+            } catch (GuzzleException | \TypeError) {
+                return null;
+            }
+            if (!isset($padesResponse['signedFile'])) {
+                return null;
+            }
+            $padesFiles[] = base64_decode($padesResponse['signedFile']);
+        }
+
+        return $padesFiles;
     }
 
     private function getSampleSignatureParams(): SignatureParameters

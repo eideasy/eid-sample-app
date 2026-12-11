@@ -40,7 +40,7 @@ class SigningPlaygroundRequest extends FormRequest
 
         return [
             'redirect_uri' => ['nullable', 'url:http,https', 'max:2048'],
-            'unsigned_file' => array_filter(['required', 'array', 'min:1', $pdf ? 'max:1' : null]),
+            'unsigned_file' => ['required', 'array', 'min:1', $this->validateDistinctNames(...)],
             'unsigned_file.*' => array_filter(['bail', 'required', 'file', $pdf ? 'mimes:pdf' : null, $xml ? $this->validateXml(...) : null]),
             'signType' => ['required', Rule::in(['local', 'external', 'digest', 'eseal', 'multisign'])],
             'containerType' => ['required', Rule::in($digest ? ['asice', 'pdf'] : ['asice', 'pdf', 'enveloped-xades', 'asice-for-each-file'])],
@@ -56,6 +56,18 @@ class SigningPlaygroundRequest extends FormRequest
             'allowed_signature_levels' => ['nullable', 'array', 'min:1'],
             'allowed_signature_levels.*' => ['distinct', Rule::in(self::SIGNATURE_LEVELS)],
         ];
+    }
+
+    // Files are stored and sent to the API by name, so two files with one name would overwrite each other.
+    private function validateDistinctNames(string $attribute, mixed $files, Closure $fail): void
+    {
+        $names = array_map(
+            static fn (UploadedFile $file) => $file->getClientOriginalName(),
+            array_filter(is_array($files) ? $files : [], static fn ($file) => $file instanceof UploadedFile),
+        );
+        if (count($names) !== count(array_unique($names))) {
+            $fail('Each file needs a different name. Rename the duplicate files and try again.');
+        }
     }
 
     private function validateXml(string $attribute, UploadedFile $file, Closure $fail): void
@@ -75,8 +87,7 @@ class SigningPlaygroundRequest extends FormRequest
         return [
             'containerType.in' => 'Choose a format supported by your signing flow. Digest signing supports PDF and ASiC-E.',
             'unsigned_file.required' => 'Choose at least one file to sign.',
-            'unsigned_file.max' => 'PDF signing accepts one PDF. Use an ASiC-E format to sign multiple files.',
-            'unsigned_file.*.mimes' => 'PDF signing requires a PDF document.',
+            'unsigned_file.*.mimes' => 'PDF signing requires PDF documents only.',
             'pdf_x.required_with' => 'Enter both X and Y, or leave both empty for automatic placement.',
             'pdf_y.required_with' => 'Enter both X and Y, or leave both empty for automatic placement.',
             'pdf_page.min' => 'The API page index must be zero or greater.',
